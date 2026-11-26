@@ -1,0 +1,36 @@
+# Python virtual environment
+.venv/
+
+# Python cache
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Local data and personal information
+data/
+private/
+*.db
+*.sqlite
+*.sqlite3
+
+# IDE settings
+.idea/
+.vscode/
+
+# Logs
+*.log
+
+# Claude Code local settings
+.claude/settings.local.json
+CLAUDE.local.md
+
+# Personal candidate information
+candidate_profile*.md
+excluded_companies*.txt
+reviewed_jobs*.csv
+jobs*.csv
