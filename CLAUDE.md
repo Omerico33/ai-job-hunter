@@ -57,12 +57,39 @@ Prefer simple, modular architecture over unnecessary frameworks.
 - Support configurable API spending limits.
 - Never submit job applications automatically.
 
+## Configurable ATS sources
+
+`MODE=WEB` must support a user-configurable registry of ATS platforms and search sources.
+
+Initial supported search targets:
+
+- `comeet.com/jobs`
+- `myworkdayjobs.com`
+- `job-boards.greenhouse.io`
+- `jobs.ashbyhq.com`
+- `jobs.eu.lever.co`
+- `jobs.smartrecruiters.com`
+
+Requirements:
+
+- Allow users to add, remove, enable, and disable search sources through configuration.
+- Separate the ATS platform registry from the employer-specific job board registry.
+- Separate source discovery (finding employer job boards) from job discovery (collecting jobs from known boards).
+- Use modular collectors for different ATS platforms.
+- Adding a source on an already supported platform must not require code changes.
+- Supporting an entirely new ATS platform may require a new collector.
+- Removing a source must not delete historical job records.
+- Prefer official public APIs whenever available.
+
 ## Company exclusion policy
 
 A company is either **eligible** or **excluded**. Do not introduce unnecessary company status enums.
 
-- Store exclusions with a company identifier, exclusion date, optional expiration date, and optional reason.
-- When the user chooses to apply for a recommended job, immediately exclude its company for six calendar months by default.
+- Store exclusions with a company identifier, exclusion date (`excluded_at`), an `excluded_at_is_estimated` boolean, expiration date, and optional reason.
+- Store the actual expiration date of each exclusion. A NULL expiration date represents an indefinite exclusion.
+- When the user chooses to apply for a recommended job, immediately exclude its company for the configured default exclusion duration.
+- The default exclusion duration is four calendar months. It must be user-configurable and must not be hard-coded.
+- Changes to the default exclusion duration apply only to new exclusions, unless the user explicitly requests recalculation of existing exclusions.
 - Do not require a separate application confirmation.
 - Expired exclusions automatically stop affecting searches.
 - Expiration or manual removal of an exclusion permits recommendations of other jobs at that company, but never repeated recommendations of previously presented jobs.
@@ -70,7 +97,30 @@ A company is either **eligible** or **excluded**. Do not introduce unnecessary c
 - Allow users to manually add, remove, and edit exclusions.
 - Rejecting an individual job must not automatically exclude its employer.
 - Preserve imported exclusion history.
-- Never invent missing historical dates.
+- Never invent missing historical dates, except for the explicitly authorized legacy date estimation described in Legacy data migration. Estimated dates must always be flagged with `excluded_at_is_estimated = true`.
+
+## Company identity and database design
+
+- Use numeric surrogate primary keys for companies.
+- Store company aliases in a separate relational table.
+- Do not assume that company names or normalized company names are globally unique.
+- Resolve ambiguous company identities using additional evidence (for example, official website domain or ATS identifiers) rather than automatically merging them.
+- Maintain at most one current exclusion record per company.
+- Do not introduce company status enums; eligibility is derived from the presence of a current, unexpired exclusion.
+
+## Legacy data migration
+
+- The merged legacy `excluded_companies.txt` is the authoritative initial company exclusion list.
+- Do not import the legacy `reviewed_jobs.csv`, and do not derive additional company exclusions from it or from any other legacy reviewed job history.
+- Preserve the original order of the exclusion list.
+- Keep the date interpolation algorithm generic. User-specific migration parameters (such as the start and end dates) are stored in private configuration and must not appear in public code, tests, documentation, or project instructions.
+- Legacy exclusion dates are estimated, as explicitly authorized by the user, using linear interpolation between a configured start date and end date, inclusive:
+  - The first company (index 0) receives the start date; the last company (index N−1) receives the end date.
+  - Intermediate dates are calculated by evenly distributing the elapsed days according to the original list index, rounding down to whole days: `excluded_at[i] = start + floor(i × (end − start).days / (N − 1))`.
+  - Assign estimated dates based on the original list positions, before performing any additional company identity deduplication.
+  - Mark every estimated legacy date with `excluded_at_is_estimated = true`. Dates recorded by the application itself use `false`.
+- Calculate legacy expiration dates from the estimated exclusion date using the configurable exclusion duration (default: four calendar months).
+- Internal job history and feedback records start empty and are maintained by the new application from its first run onward.
 
 ## Feedback and personalization
 
@@ -84,7 +134,7 @@ A company is either **eligible** or **excluded**. Do not introduce unnecessary c
 ## Persistence and reporting
 
 - PostgreSQL is the target persistent storage.
-- Preserve existing imported history.
+- Preserve imported legacy data (currently the initial company exclusion list; see Legacy data migration).
 - Maintain internal job history and deduplication records automatically.
 - Previously presented jobs must never be recommended again.
 - Do not require the user to maintain a reviewed-jobs CSV manually.
@@ -134,12 +184,18 @@ The project owner is an experienced software developer who wants to actively lea
 
 **Phase 0: Development environment and project setup.**
 
-Immediate next milestones:
+Status:
+
+- Python package scaffolding and editable installation are complete.
+- The project owner implemented legacy date interpolation independently; all ten date interpolation tests passed in the local development environment.
+- **Next implementation milestone: company name normalization.**
+
+Roadmap:
 
 1. Safely organize legacy project files.
-2. Inspect existing data formats and historical records.
+2. Inspect the legacy company exclusion list format.
 3. Define the data model and PostgreSQL schema.
-4. Implement and test the import and normalization logic.
+4. Implement and test the exclusion list import and normalization logic.
 5. Build the deterministic search orchestrator.
 6. Integrate LLM evaluation and official job verification.
 7. Complete the CSV MVP.

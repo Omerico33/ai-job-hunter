@@ -34,3 +34,8 @@ candidate_profile*.md
 excluded_companies*.txt
 reviewed_jobs*.csv
 jobs*.csv
+
+# Python packaging artifacts
+*.egg-info/
+build/
+dist/
