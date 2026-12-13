@@ -131,6 +131,52 @@ A company is either **eligible** or **excluded**. Do not introduce unnecessary c
 - Do not automatically turn learned preferences into hard exclusion rules.
 - Fine-tuning is not required for the MVP.
 
+### Feedback decisions
+
+Every recommended job must support the following feedback decisions:
+
+- **APPLY**: record positive feedback and immediately exclude the employer when the decision is processed, using the configurable exclusion duration (default: four calendar months).
+- **REJECT**: record negative feedback without excluding the employer.
+- **PENDING**: postpone the decision without recording positive or negative preference signals.
+
+Additional feedback requirements:
+
+- Support optional rejection reasons and explanatory comments.
+- Distinguish rejection due to technical preferences from rejection due to location, experience requirements, salary, or other practical constraints.
+- Persist feedback and use it to improve future AI matching and ranking. Model fine-tuning is not required for the initial implementation.
+- Keep feedback business logic independent of the user interface.
+- Make feedback submission accessible from Android. Initially use a GitHub Actions feedback workflow rather than a dedicated mobile application.
+- Repeated submission of identical feedback must not create duplicate records or unintentionally extend an exclusion.
+- Feedback recording and the corresponding company exclusion must be atomic.
+- Never submit job applications automatically.
+
+## Mobile operation and cloud deployment
+
+The MVP must eventually support routine operation from an Android smartphone without requiring the owner's computer to be running.
+
+Support:
+
+- Manual execution of both WEB and CSV search modes through GitHub Actions `workflow_dispatch`, accessible from GitHub Mobile or a mobile browser.
+- Configurable daily scheduled execution.
+- Email reports following manual and scheduled searches, including runs with no matching jobs.
+- Prevention of overlapping search runs.
+- Secure credential management through environment variables and GitHub Actions Secrets.
+- Manual addition, removal, and editing of company exclusions from a smartphone, including companies previously unknown to the application.
+
+## Recurring CSV updates
+
+- Support periodic replacement or refresh of the legacy `jobs.csv` input.
+- Allow the user to upload updated CSV files from Android.
+- Prefer a private Google Drive folder as the initial proposed cloud input source, while keeping the ingestion layer independent of the storage provider.
+- Detect and import updated CSV files without duplicating existing jobs.
+- Preserve search progress, recommendation history, feedback, and company exclusions across CSV updates.
+- Never recommend previously presented jobs again.
+- Validate incoming files before applying changes.
+- Failed imports must not corrupt or partially replace existing data.
+- PostgreSQL remains the persistent source of truth.
+
+The cloud, mobile, CSV refresh, email, and feedback infrastructure described above are future requirements; they are implemented only when explicitly scheduled as a milestone.
+
 ## Persistence and reporting
 
 - PostgreSQL is the target persistent storage.
@@ -168,6 +214,10 @@ This is a **public portfolio repository**.
 - Do not silently alter business rules.
 - Do not commit or push changes without explicit permission.
 - Do not create paid services or incur API costs without approval.
+- Accelerate development by delegating routine implementation, unit tests, and integration tests to Claude Code.
+- Prefer larger, coherent implementation milestones over individual function exercises.
+- Preserve thorough testing, modular architecture, security, and project owner review.
+- The project owner retains control over commits, pushes, and architectural decisions.
 
 ## Educational collaboration
 
@@ -179,6 +229,7 @@ The project owner is an experienced software developer who wants to actively lea
 - Do not implement exercises assigned to the owner unless explicitly requested.
 - Review the owner's implementations and explain relevant improvements.
 - Avoid introducing too many new concepts at once.
+- Because routine implementation is now delegated to Claude Code (see Development workflow), reserve exercises for concepts the owner wants to practice rather than routine functions, and explain delegated work so the owner can review it.
 
 ## Current milestone
 
@@ -188,7 +239,9 @@ Status:
 
 - Python package scaffolding and editable installation are complete.
 - The project owner implemented legacy date interpolation independently; all ten date interpolation tests passed in the local development environment.
-- **Next implementation milestone: company name normalization.**
+- Company name normalization, the initial PostgreSQL schema (`companies`, `company_aliases`, `company_exclusions`), the database connection layer, and opt-in integration tests (`RUN_DB_INTEGRATION=1`) are complete.
+- Calendar-month arithmetic, the legacy exclusion model, and legacy exclusion preparation (without database writes) are implemented.
+- **Current implementation milestone: company repository foundation** (companies, aliases, exclusions).
 
 Roadmap:
 
