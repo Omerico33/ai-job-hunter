@@ -9,7 +9,8 @@ description = "Autonomous, configurable AI-powered software engineering job sear
 requires-python = ">=3.10"
 dependencies = [
     "psycopg[binary]>=3.1",
-    "pydantic>=2,<3"
+    "pydantic>=2,<3",
+    "tzdata"
 ]
 
 [project.optional-dependencies]

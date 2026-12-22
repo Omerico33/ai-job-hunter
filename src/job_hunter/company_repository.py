@@ -386,6 +386,31 @@ WHERE company_id = %(company_id)s
     return None if row is None else CompanyExclusion(*row)
 
 
+def list_company_exclusions(
+    conn: psycopg.Connection, *, active_on: date | None
+) -> list[tuple[Company, CompanyExclusion]]:
+    """Return companies with their exclusion records, ordered by name and ID.
+
+    Args:
+        active_on: return only exclusions active on this date (the predicate of
+            ``get_active_company_exclusion``), or None for every record.
+    """
+    rows = conn.execute(
+        """
+SELECT c.company_id, c.name, c.normalized_name,
+       e.excluded_at, e.excluded_until, e.excluded_at_is_estimated, e.reason
+FROM company_exclusions AS e
+JOIN companies AS c USING (company_id)
+WHERE %(active_on)s::date IS NULL
+   OR (e.excluded_at <= %(active_on)s::date
+       AND (e.excluded_until IS NULL OR %(active_on)s::date < e.excluded_until))
+ORDER BY c.normalized_name, c.company_id;
+""",
+        {"active_on": active_on},
+    ).fetchall()
+    return [(Company(*row[:3]), CompanyExclusion(row[0], *row[3:])) for row in rows]
+
+
 # --- locking -----------------------------------------------------------------
 
 

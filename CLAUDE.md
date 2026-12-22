@@ -124,7 +124,10 @@ A company is either **eligible** or **excluded**. Do not introduce unnecessary c
 - Manual exclusion changes (create, re-exclude, edit, cancel) must preserve history. An active or future-dated exclusion is never silently overwritten; changing it requires an explicit edit or cancellation. Cancellation ends the exclusion on the cancellation date and keeps the record.
 - History snapshots never fabricate an origin: exclusions that predate history tracking are backfilled with an unknown source.
 - Schema changes are applied through explicit, versioned, transactional migrations; migrations never run automatically on import or connection.
-- Manual exclusion of previously unknown companies must eventually be supported.
+- Manual exclusion of previously unknown companies is supported; the company and its exclusion are created atomically.
+- Manual changes go through `manual_exclusion_service` with source `MANUAL`. Interfaces (CLI, future workflows) contain no business rules and take `as_of` from `clock.operational_today()` (Asia/Jerusalem), never from user input.
+- Repeating a manual add for an exclusion that has not ended is a no-op; if it explicitly requests other terms it is refused and requires an edit.
+- Names that match several companies are never resolved automatically; the user selects a company by ID.
 
 ## Legacy data migration
 
@@ -185,13 +188,29 @@ Support:
 
 - Support periodic replacement or refresh of the legacy `jobs.csv` input.
 - Allow the user to upload updated CSV files from Android.
-- Prefer a private Google Drive folder as the initial proposed cloud input source, while keeping the ingestion layer independent of the storage provider.
+- Automatic retrieval (see below) is the preferred CSV input method. Manual upload remains supported, with a private Google Drive folder as one possible input source.
+- Keep the ingestion layer independent of the storage provider.
 - Detect and import updated CSV files without duplicating existing jobs.
 - Preserve search progress, recommendation history, feedback, and company exclusions across CSV updates.
 - Never recommend previously presented jobs again.
 - Validate incoming files before applying changes.
 - Failed imports must not corrupt or partially replace existing data.
 - PostgreSQL remains the persistent source of truth.
+
+### Automatic CSV retrieval
+
+Future requirement; the downloader is not implemented yet.
+
+- Automatically retrieve the latest jobs CSV from `https://lin-srael.com/` (this spelling is correct).
+- Prefer a supported direct HTTP download. If none is available, investigate Playwright browser automation.
+- Before a CSV search, refresh the dataset if it is older than a configurable threshold (default: 24 hours).
+- Support scheduled refreshes and a manual forced refresh.
+- Preserve manual CSV upload as an alternative to automatic retrieval.
+- Validate a new file completely before atomically activating it.
+- If a refresh fails, keep the last valid dataset and report its age.
+- Preserve job history, feedback, deduplication records, and company exclusions across dataset replacements.
+- Respect the source's terms of use and access restrictions.
+- Retrieval must run without the owner's computer and without an LLM.
 
 The cloud, mobile, CSV refresh, email, and feedback infrastructure described above are future requirements; they are implemented only when explicitly scheduled as a milestone.
 
@@ -261,7 +280,8 @@ Status:
 - Calendar-month arithmetic, the legacy exclusion model, and legacy exclusion preparation (without database writes) are implemented.
 - The company repository foundation (companies, aliases, exclusions) is complete.
 - Phase 1.7 is complete: versioned migrations (002), append-only exclusion history, and application-level exclusion operations.
-- **Current implementation milestone (Phase 1.8): transactional legacy company exclusion import** (`legacy_import_service`, CLI `python -m job_hunter.import_legacy_exclusions`) is implemented and pending owner review. The CLI is a dry run unless `--apply` is given; any unresolved conflict blocks the whole import. The real list has not been imported.
+- Phase 1.8 is complete: transactional legacy company exclusion import (`legacy_import_service`, CLI `python -m job_hunter.import_legacy_exclusions`, dry run unless `--apply`). The production import and a subsequent idempotency check succeeded.
+- **Current implementation milestone (Phase 1.9): manual company exclusion management** (`manual_exclusion_service`, CLI `python -m job_hunter.manage_exclusions`, usage in `docs/manual_exclusions.md`) is implemented and pending owner review.
 
 Roadmap:
 
