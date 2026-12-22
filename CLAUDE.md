@@ -260,7 +260,8 @@ Status:
 - Company name normalization, the initial PostgreSQL schema (`companies`, `company_aliases`, `company_exclusions`), the database connection layer, and opt-in integration tests (`RUN_DB_INTEGRATION=1`) are complete.
 - Calendar-month arithmetic, the legacy exclusion model, and legacy exclusion preparation (without database writes) are implemented.
 - The company repository foundation (companies, aliases, exclusions) is complete.
-- **Current implementation milestone (Phase 1.7): versioned migrations (002), append-only exclusion history, and application-level exclusion operations** (pending owner review).
+- Phase 1.7 is complete: versioned migrations (002), append-only exclusion history, and application-level exclusion operations.
+- **Current implementation milestone (Phase 1.8): transactional legacy company exclusion import** (`legacy_import_service`, CLI `python -m job_hunter.import_legacy_exclusions`) is implemented and pending owner review. The CLI is a dry run unless `--apply` is given; any unresolved conflict blocks the whole import. The real list has not been imported.
 
 Roadmap:
 

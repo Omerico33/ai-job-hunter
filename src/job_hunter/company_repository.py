@@ -407,6 +407,17 @@ def lock_company(conn: psycopg.Connection, company_id: int) -> bool:
     return row is not None
 
 
+def lock_company_identities(conn: psycopg.Connection) -> None:
+    """Block changes to companies and aliases until the caller's transaction ends.
+
+    ``SHARE ROW EXCLUSIVE`` conflicts with itself and with every write to these
+    tables, but not with reads, ``lock_company``, or foreign-key checks. It
+    lets a caller look up a name and then insert it without another session
+    adding the same name in between (names have no unique constraint).
+    """
+    conn.execute("LOCK TABLE companies, company_aliases IN SHARE ROW EXCLUSIVE MODE")
+
+
 # --- company exclusion history -----------------------------------------------
 
 

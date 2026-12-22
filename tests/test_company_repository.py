@@ -29,6 +29,7 @@ from job_hunter.company_repository import (
     insert_company_exclusion,
     insert_exclusion_history_event,
     lock_company,
+    lock_company_identities,
     update_company_exclusion,
 )
 
@@ -372,6 +373,7 @@ ALL_CALLS = [
         c, 1, date(2030, 1, 1), None, excluded_at_is_estimated=False, reason=None),
      None, []),
     ("lock_company", lambda c: lock_company(c, 1), (1,), []),
+    ("lock_company_identities", lambda c: lock_company_identities(c), None, []),
     ("insert_history_event", lambda c: insert_exclusion_history_event(
         c, 1, ExclusionOperation.CREATE, ExclusionSource.MANUAL,
         previous=None, resulting=ExclusionSnapshot(date(2030, 1, 1), None, False, None)),

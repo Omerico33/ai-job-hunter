@@ -53,6 +53,11 @@ from job_hunter.company_repository import (
 )
 
 
+# Default duration of a new exclusion, in calendar months. Callers accept a
+# configured value and fall back to this one.
+DEFAULT_EXCLUSION_MONTHS = 4
+
+
 class ExclusionError(Exception):
     """Base class for rejected exclusion operations."""
 
