@@ -10,8 +10,10 @@ Typical usage::
     with db.connect() as conn:          # commits on success, rolls back on error
         conn.execute("SELECT 1")
 
+    from job_hunter import migrations
+
     with db.connect() as conn:
-        db.initialize_schema(conn)      # explicit, never automatic
+        migrations.apply_migrations(conn)   # explicit, never automatic
 """
 
 from __future__ import annotations
@@ -95,7 +97,11 @@ def load_schema_sql(resource_name: str = INITIAL_SCHEMA_RESOURCE) -> str:
 
 
 def initialize_schema(conn: psycopg.Connection) -> None:
-    """Create the initial schema on the given connection.
+    """Create the initial schema (migration 001 only) on the given connection.
+
+    Prefer ``job_hunter.migrations.apply_migrations``, which applies every
+    versioned migration and records them; it also upgrades databases that
+    were initialized with this function.
 
     The script runs inside ``conn.transaction()``: on success its changes are
     committed when the block exits; on any error they are rolled back and the

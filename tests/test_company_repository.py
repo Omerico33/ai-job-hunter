@@ -4,7 +4,7 @@ No database is used: the connection is a MagicMock constrained to the psycopg
 Connection interface. All data is synthetic.
 """
 
-from datetime import date
+from datetime import date, datetime, timezone
 from unittest.mock import MagicMock
 
 import psycopg
@@ -14,14 +14,22 @@ from job_hunter.company_repository import (
     Company,
     CompanyAlias,
     CompanyExclusion,
+    ExclusionHistoryEvent,
+    ExclusionOperation,
+    ExclusionSnapshot,
+    ExclusionSource,
     find_companies_by_normalized_name,
     get_active_company_exclusion,
     get_company,
     get_company_aliases,
     get_company_exclusion,
+    get_exclusion_history,
     insert_company,
     insert_company_alias,
     insert_company_exclusion,
+    insert_exclusion_history_event,
+    lock_company,
+    update_company_exclusion,
 )
 
 
@@ -29,6 +37,7 @@ def make_conn(*, fetchone=None, fetchall=None) -> MagicMock:
     conn = MagicMock(spec=psycopg.Connection)
     conn.execute.return_value.fetchone.return_value = fetchone
     conn.execute.return_value.fetchall.return_value = fetchall or []
+    conn.execute.return_value.rowcount = 1
     return conn
 
 
@@ -357,6 +366,17 @@ ALL_CALLS = [
     ("get_exclusion", lambda c: get_company_exclusion(c, 1), _EXCLUSION_ROW, []),
     ("get_active_exclusion",
      lambda c: get_active_company_exclusion(c, 1, date(2030, 1, 1)), _EXCLUSION_ROW, []),
+    ("get_exclusion_for_update",
+     lambda c: get_company_exclusion(c, 1, for_update=True), _EXCLUSION_ROW, []),
+    ("update_exclusion", lambda c: update_company_exclusion(
+        c, 1, date(2030, 1, 1), None, excluded_at_is_estimated=False, reason=None),
+     None, []),
+    ("lock_company", lambda c: lock_company(c, 1), (1,), []),
+    ("insert_history_event", lambda c: insert_exclusion_history_event(
+        c, 1, ExclusionOperation.CREATE, ExclusionSource.MANUAL,
+        previous=None, resulting=ExclusionSnapshot(date(2030, 1, 1), None, False, None)),
+     (3,), []),
+    ("get_history", lambda c: get_exclusion_history(c, 1), None, []),
 ]
 _IDS = [entry[0] for entry in ALL_CALLS]
 
@@ -378,3 +398,212 @@ def test_functions_never_manage_transactions(_name, call, one, many):
     call(conn)
     conn.execute.assert_called_once()
     assert_no_transaction_control(conn)
+
+
+# --- CompanyExclusion.is_expired / snapshot ----------------------------------
+
+
+@pytest.mark.parametrize(
+    "excluded_at, excluded_until, as_of, expected",
+    [
+        (date(2030, 1, 15), date(2030, 5, 15), date(2030, 1, 14), False),  # future-dated
+        (date(2030, 1, 15), date(2030, 5, 15), date(2030, 5, 14), False),  # last day
+        (date(2030, 1, 15), date(2030, 5, 15), date(2030, 5, 15), True),   # expiration day
+        (date(2030, 1, 15), None, date(2099, 12, 31), False),              # indefinite
+    ],
+)
+def test_exclusion_is_expired(excluded_at, excluded_until, as_of, expected):
+    exclusion = CompanyExclusion(7, excluded_at, excluded_until, False, None)
+    assert exclusion.is_expired(as_of) is expected
+
+
+def test_exclusion_snapshot_drops_company_id():
+    exclusion = CompanyExclusion(7, date(2030, 1, 15), None, True, "legacy")
+    assert exclusion.snapshot() == ExclusionSnapshot(date(2030, 1, 15), None, True, "legacy")
+
+
+def test_snapshot_rejects_end_before_start():
+    with pytest.raises(ValueError):
+        ExclusionSnapshot(date(2030, 5, 2), date(2030, 5, 1), False, None)
+
+
+def test_snapshot_allows_zero_length_and_indefinite():
+    ExclusionSnapshot(date(2030, 5, 1), date(2030, 5, 1), False, None)
+    ExclusionSnapshot(date(2030, 5, 1), None, True, None)
+
+
+# --- get_company_exclusion(for_update=...) -----------------------------------
+
+
+def test_get_exclusion_does_not_lock_by_default():
+    conn = make_conn(fetchone=None)
+    get_company_exclusion(conn, 7)
+    query, _params = executed(conn)
+    assert "FOR UPDATE" not in query
+
+
+def test_get_exclusion_for_update_locks_row():
+    conn = make_conn(fetchone=None)
+    get_company_exclusion(conn, 7, for_update=True)
+    query, params = executed(conn)
+    assert query.rstrip().endswith("FOR UPDATE")
+    assert params == (7,)
+
+
+# --- update_company_exclusion ------------------------------------------------
+
+
+def test_update_exclusion_passes_all_fields_as_parameters():
+    conn = make_conn()
+    update_company_exclusion(
+        conn, 7, date(2030, 1, 15), None, excluded_at_is_estimated=True, reason="why"
+    )
+    query, params = executed(conn)
+    assert params == (date(2030, 1, 15), None, True, "why", 7)
+    assert query.count("%s") == 5
+    assert "why" not in query
+    assert "WHERE company_id = %s" in query
+
+
+def test_update_exclusion_without_record_raises_lookup_error():
+    conn = make_conn()
+    conn.execute.return_value.rowcount = 0
+    with pytest.raises(LookupError):
+        update_company_exclusion(
+            conn, 7, date(2030, 1, 15), None, excluded_at_is_estimated=False, reason=None
+        )
+    assert_no_transaction_control(conn)
+
+
+def test_update_exclusion_ending_before_start_raises_before_sql():
+    conn = make_conn()
+    with pytest.raises(ValueError):
+        update_company_exclusion(
+            conn, 7, date(2030, 5, 2), date(2030, 5, 1),
+            excluded_at_is_estimated=False, reason=None,
+        )
+    conn.execute.assert_not_called()
+
+
+def test_update_exclusion_requires_keyword_fields():
+    conn = make_conn()
+    with pytest.raises(TypeError):
+        update_company_exclusion(conn, 7, date(2030, 1, 15), None)  # type: ignore[call-arg]
+    conn.execute.assert_not_called()
+
+
+# --- lock_company ------------------------------------------------------------
+
+
+def test_lock_company_returns_true_when_company_exists():
+    conn = make_conn(fetchone=(7,))
+    assert lock_company(conn, 7) is True
+    query, params = executed(conn)
+    assert "FOR NO KEY UPDATE" in query
+    assert params == (7,)
+
+
+def test_lock_company_returns_false_when_company_is_missing():
+    conn = make_conn(fetchone=None)
+    assert lock_company(conn, 7) is False
+
+
+# --- insert_exclusion_history_event ------------------------------------------
+
+_PREVIOUS = ExclusionSnapshot(date(2030, 1, 15), None, True, "legacy")
+_RESULTING = ExclusionSnapshot(date(2030, 1, 15), date(2030, 3, 1), True, "legacy")
+
+
+def test_insert_history_event_passes_snapshots_as_parameters():
+    conn = make_conn(fetchone=(11,))
+    event_id = insert_exclusion_history_event(
+        conn, 7, ExclusionOperation.CANCEL, ExclusionSource.MANUAL,
+        previous=_PREVIOUS, resulting=_RESULTING, event_reason="changed mind",
+    )
+    assert event_id == 11
+    query, params = executed(conn)
+    assert params == (
+        7, "CANCEL", "MANUAL",
+        date(2030, 1, 15), None, True, "legacy",
+        date(2030, 1, 15), date(2030, 3, 1), True, "legacy",
+        "changed mind",
+    )
+    assert query.count("%s") == 12
+    assert "changed mind" not in query and "legacy" not in query
+    assert "RETURNING event_id" in query
+
+
+def test_insert_history_event_without_previous_uses_nulls():
+    conn = make_conn(fetchone=(1,))
+    insert_exclusion_history_event(
+        conn, 7, ExclusionOperation.CREATE, ExclusionSource.APPLY_FEEDBACK,
+        previous=None, resulting=_RESULTING,
+    )
+    _query, params = executed(conn)
+    assert params[3:7] == (None, None, None, None)
+    assert params[11] is None
+
+
+def test_insert_history_event_accepts_enum_values_as_strings():
+    conn = make_conn(fetchone=(1,))
+    insert_exclusion_history_event(
+        conn, 7, "EDIT", "MANUAL", previous=_PREVIOUS, resulting=_RESULTING  # type: ignore[arg-type]
+    )
+    _query, params = executed(conn)
+    assert params[1:3] == ("EDIT", "MANUAL")
+
+
+@pytest.mark.parametrize("operation, source", [("DELETE", "MANUAL"), ("EDIT", "ROBOT")])
+def test_insert_history_event_rejects_unknown_values_before_sql(operation, source):
+    conn = make_conn(fetchone=(1,))
+    with pytest.raises(ValueError):
+        insert_exclusion_history_event(
+            conn, 7, operation, source, previous=_PREVIOUS, resulting=_RESULTING
+        )
+    conn.execute.assert_not_called()
+
+
+def test_insert_history_event_without_returned_row_raises():
+    conn = make_conn(fetchone=None)
+    with pytest.raises(RuntimeError):
+        insert_exclusion_history_event(
+            conn, 7, ExclusionOperation.CREATE, ExclusionSource.MANUAL,
+            previous=None, resulting=_RESULTING,
+        )
+
+
+# --- get_exclusion_history ---------------------------------------------------
+
+_RECORDED = datetime(2030, 1, 15, 12, 0, tzinfo=timezone.utc)
+
+
+def test_get_history_maps_rows_in_order():
+    rows = [
+        (1, 7, "BACKFILL", "UNKNOWN", _RECORDED,
+         None, None, None, None,
+         date(2030, 1, 15), None, True, "legacy",
+         "pre-existing"),
+        (2, 7, "CANCEL", "MANUAL", _RECORDED,
+         date(2030, 1, 15), None, True, "legacy",
+         date(2030, 1, 15), date(2030, 3, 1), True, "legacy",
+         None),
+    ]
+    conn = make_conn(fetchall=rows)
+    assert get_exclusion_history(conn, 7) == [
+        ExclusionHistoryEvent(
+            1, 7, ExclusionOperation.BACKFILL, ExclusionSource.UNKNOWN, _RECORDED,
+            None, ExclusionSnapshot(date(2030, 1, 15), None, True, "legacy"), "pre-existing",
+        ),
+        ExclusionHistoryEvent(
+            2, 7, ExclusionOperation.CANCEL, ExclusionSource.MANUAL, _RECORDED,
+            _PREVIOUS, _RESULTING, None,
+        ),
+    ]
+    query, params = executed(conn)
+    assert params == (7,)
+    assert "ORDER BY event_id" in query
+
+
+def test_get_history_empty():
+    conn = make_conn(fetchall=[])
+    assert get_exclusion_history(conn, 7) == []

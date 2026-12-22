@@ -28,12 +28,19 @@ Exclusion activity semantics: ``excluded_until`` is the expiration date. An
 exclusion is active on ``as_of`` when ``excluded_at <= as_of`` and either
 ``excluded_until`` is NULL (indefinite) or ``as_of < excluded_until``. On the
 expiration date itself the company is eligible again.
+
+These are low-level primitives. In particular, the exclusion write primitives
+(``insert_company_exclusion``, ``update_company_exclusion``,
+``insert_exclusion_history_event``) do not enforce business rules or keep
+history in step with the current record: application code changes exclusions
+through ``job_hunter.exclusion_service``, which does.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
+from enum import Enum
 from typing import Any
 
 import psycopg
@@ -77,12 +84,88 @@ class CompanyExclusion:
             return False
         return self.excluded_until is None or as_of < self.excluded_until
 
+    def is_expired(self, as_of: date) -> bool:
+        """Return True if this exclusion has ended by ``as_of`` (and never resumes).
+
+        An exclusion that is neither active nor expired is future-dated.
+        """
+        return self.excluded_until is not None and as_of >= self.excluded_until
+
+    def snapshot(self) -> ExclusionSnapshot:
+        """Return the exclusion state without the company identifier."""
+        return ExclusionSnapshot(
+            self.excluded_at,
+            self.excluded_until,
+            self.excluded_at_is_estimated,
+            self.reason,
+        )
+
+
+@dataclass(frozen=True)
+class ExclusionSnapshot:
+    """An exclusion state as recorded in history (and as requested by callers).
+
+    Raises:
+        ValueError: ``excluded_until`` is before ``excluded_at``.
+    """
+
+    excluded_at: date
+    excluded_until: date | None
+    excluded_at_is_estimated: bool
+    reason: str | None
+
+    def __post_init__(self) -> None:
+        if self.excluded_until is not None and self.excluded_until < self.excluded_at:
+            raise ValueError("excluded_until must not be before excluded_at.")
+
+
+class ExclusionOperation(str, Enum):
+    """The kind of change recorded by a history event (stored as text)."""
+
+    CREATE = "CREATE"
+    REEXCLUDE = "REEXCLUDE"
+    EDIT = "EDIT"
+    CANCEL = "CANCEL"
+    BACKFILL = "BACKFILL"  # only written by migration 002
+
+
+class ExclusionSource(str, Enum):
+    """Who or what caused a history event (stored as text)."""
+
+    LEGACY_IMPORT = "LEGACY_IMPORT"
+    MANUAL = "MANUAL"
+    APPLY_FEEDBACK = "APPLY_FEEDBACK"
+    UNKNOWN = "UNKNOWN"  # only for BACKFILL events
+
+
+@dataclass(frozen=True)
+class ExclusionHistoryEvent:
+    """One row of ``company_exclusion_history``.
+
+    ``previous`` / ``resulting`` are None when the operation has no such state.
+    """
+
+    event_id: int
+    company_id: int
+    operation: ExclusionOperation
+    source: ExclusionSource
+    recorded_at: datetime
+    previous: ExclusionSnapshot | None
+    resulting: ExclusionSnapshot | None
+    event_reason: str | None
+
 
 _COMPANY_COLUMNS = "company_id, name, normalized_name"
 _ALIAS_COLUMNS = "alias_id, company_id, alias, normalized_alias"
 _EXCLUSION_COLUMNS = (
     "company_id, excluded_at, excluded_until, excluded_at_is_estimated, reason"
 )
+_HISTORY_COLUMNS = """event_id, company_id, operation, source, recorded_at,
+    previous_excluded_at, previous_excluded_until,
+    previous_excluded_at_is_estimated, previous_reason,
+    resulting_excluded_at, resulting_excluded_until,
+    resulting_excluded_at_is_estimated, resulting_reason,
+    event_reason"""
 
 
 def _fetch_returned_id(cursor: psycopg.Cursor[Any], description: str) -> int:
@@ -227,17 +310,58 @@ VALUES (%s, %s, %s, %s, %s);
 
 
 def get_company_exclusion(
-    conn: psycopg.Connection, company_id: int
+    conn: psycopg.Connection, company_id: int, *, for_update: bool = False
 ) -> CompanyExclusion | None:
     """Return the stored exclusion record of a company, active or expired.
 
     Returns None if the company has no exclusion record (or does not exist).
+
+    Args:
+        for_update: lock the returned row (``FOR UPDATE``) until the end of the
+            caller's transaction. Under REPEATABLE READ or SERIALIZABLE this
+            also raises a serialization failure if the row was changed by a
+            transaction that committed after the caller's snapshot was taken.
     """
-    row = conn.execute(
-        f"SELECT {_EXCLUSION_COLUMNS} FROM company_exclusions WHERE company_id = %s",
-        (company_id,),
-    ).fetchone()
+    query = f"SELECT {_EXCLUSION_COLUMNS} FROM company_exclusions WHERE company_id = %s"
+    if for_update:
+        query += " FOR UPDATE"
+    row = conn.execute(query, (company_id,)).fetchone()
     return None if row is None else CompanyExclusion(*row)
+
+
+def update_company_exclusion(conn: psycopg.Connection,
+                             company_id: int,
+                             excluded_at: date,
+                             excluded_until: date | None,
+                             *,
+                             excluded_at_is_estimated: bool,
+                             reason: str | None
+                            ) -> None:
+    """Replace every field of an existing exclusion record.
+
+    This primitive overwrites unconditionally; deciding whether an overwrite
+    is allowed (and recording history) is the caller's responsibility.
+
+    Raises:
+        ValueError: ``excluded_until`` is before ``excluded_at`` (checked
+            before any SQL is executed).
+        LookupError: the company has no exclusion record.
+    """
+    if excluded_until is not None and excluded_until < excluded_at:
+        raise ValueError("excluded_until must not be before excluded_at.")
+    cursor = conn.execute(
+        """
+UPDATE company_exclusions
+SET excluded_at = %s,
+    excluded_until = %s,
+    excluded_at_is_estimated = %s,
+    reason = %s
+WHERE company_id = %s;
+""",
+        (excluded_at, excluded_until, excluded_at_is_estimated, reason, company_id),
+    )
+    if cursor.rowcount != 1:
+        raise LookupError(f"Company {company_id} has no exclusion record to update.")
 
 
 def get_active_company_exclusion(
@@ -260,3 +384,114 @@ WHERE company_id = %(company_id)s
         {"company_id": company_id, "as_of": as_of},
     ).fetchone()
     return None if row is None else CompanyExclusion(*row)
+
+
+# --- locking -----------------------------------------------------------------
+
+
+def lock_company(conn: psycopg.Connection, company_id: int) -> bool:
+    """Lock a company row until the end of the caller's transaction.
+
+    Uses ``FOR NO KEY UPDATE``: it conflicts with itself (so exclusion
+    operations on the same company are serialized, even while the company has
+    no exclusion row to lock) but not with the key-share locks taken by
+    foreign-key inserts such as new aliases.
+
+    Returns:
+        True if the company exists (and is now locked), False otherwise.
+    """
+    row = conn.execute(
+        "SELECT company_id FROM companies WHERE company_id = %s FOR NO KEY UPDATE",
+        (company_id,),
+    ).fetchone()
+    return row is not None
+
+
+# --- company exclusion history -----------------------------------------------
+
+
+def _snapshot_params(snapshot: ExclusionSnapshot | None) -> tuple[Any, ...]:
+    if snapshot is None:
+        return (None, None, None, None)
+    return (
+        snapshot.excluded_at,
+        snapshot.excluded_until,
+        snapshot.excluded_at_is_estimated,
+        snapshot.reason,
+    )
+
+
+def _snapshot_from_row(values: tuple[Any, ...]) -> ExclusionSnapshot | None:
+    excluded_at, excluded_until, is_estimated, reason = values
+    if excluded_at is None:
+        return None
+    return ExclusionSnapshot(excluded_at, excluded_until, is_estimated, reason)
+
+
+def insert_exclusion_history_event(conn: psycopg.Connection,
+                                   company_id: int,
+                                   operation: ExclusionOperation,
+                                   source: ExclusionSource,
+                                   *,
+                                   previous: ExclusionSnapshot | None,
+                                   resulting: ExclusionSnapshot | None,
+                                   event_reason: str | None = None
+                                  ) -> int:
+    """Append one history event and return its generated ``event_id``.
+
+    ``recorded_at`` is set by the database. The schema's CHECK constraints
+    reject snapshots that do not fit the operation (e.g. CREATE with a
+    previous state).
+    """
+    cursor = conn.execute(
+        """
+INSERT INTO company_exclusion_history (
+    company_id, operation, source,
+    previous_excluded_at, previous_excluded_until,
+    previous_excluded_at_is_estimated, previous_reason,
+    resulting_excluded_at, resulting_excluded_until,
+    resulting_excluded_at_is_estimated, resulting_reason,
+    event_reason
+)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+RETURNING event_id;
+""",
+        (
+            company_id,
+            ExclusionOperation(operation).value,
+            ExclusionSource(source).value,
+            *_snapshot_params(previous),
+            *_snapshot_params(resulting),
+            event_reason,
+        ),
+    )
+    return _fetch_returned_id(cursor, "an event ID")
+
+
+def get_exclusion_history(
+    conn: psycopg.Connection, company_id: int
+) -> list[ExclusionHistoryEvent]:
+    """Return a company's exclusion history, oldest first (ordered by ``event_id``).
+
+    ``event_id`` rather than ``recorded_at`` defines the order: it is unique,
+    and because exclusion operations on one company are serialized by
+    ``lock_company``, it follows the order in which they were committed.
+    """
+    rows = conn.execute(
+        f"SELECT {_HISTORY_COLUMNS} FROM company_exclusion_history "
+        "WHERE company_id = %s ORDER BY event_id",
+        (company_id,),
+    ).fetchall()
+    return [
+        ExclusionHistoryEvent(
+            event_id=row[0],
+            company_id=row[1],
+            operation=ExclusionOperation(row[2]),
+            source=ExclusionSource(row[3]),
+            recorded_at=row[4],
+            previous=_snapshot_from_row(row[5:9]),
+            resulting=_snapshot_from_row(row[9:13]),
+            event_reason=row[13],
+        )
+        for row in rows
+    ]

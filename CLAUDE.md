@@ -108,6 +108,24 @@ A company is either **eligible** or **excluded**. Do not introduce unnecessary c
 - Maintain at most one current exclusion record per company.
 - Do not introduce company status enums; eligibility is derived from the presence of a current, unexpired exclusion.
 
+## Company exclusion semantics and history
+
+- Company eligibility is derived from the current exclusion record, never from a redundant status field.
+- An exclusion is active during the half-open interval `[excluded_at, excluded_until)`. The company becomes eligible again on `excluded_until`.
+- Future-dated exclusions are not active before their start date.
+- A NULL `excluded_until` represents an indefinite exclusion.
+- Activity is always evaluated against an explicit `as_of` date; natural expiration requires no scheduled database update.
+- Production callers must pass the actual operational date (the current date when the operation runs) as `as_of`, never a user-controlled or otherwise arbitrary date: exclusion operations decide whether an exclusion is still active from `as_of`, so a later date could replace an active exclusion. Explicit date injection remains supported for deterministic testing.
+- The default exclusion duration remains four calendar months and is configurable.
+- Excluded companies must never appear in new recommendations. Check company eligibility before AI matching and again before publishing recommendations.
+- If an employer becomes excluded after a recommendation was issued, subsequent APPLY feedback must not unintentionally extend its existing exclusion.
+- Repeated identical feedback and repeated identical exclusion operations must be idempotent: no extension and no duplicate history events.
+- `company_exclusions` holds the current (or most recent) exclusion record. `company_exclusion_history` is an append-only log; every application-level exclusion change writes its current record and one history event atomically.
+- Manual exclusion changes (create, re-exclude, edit, cancel) must preserve history. An active or future-dated exclusion is never silently overwritten; changing it requires an explicit edit or cancellation. Cancellation ends the exclusion on the cancellation date and keeps the record.
+- History snapshots never fabricate an origin: exclusions that predate history tracking are backfilled with an unknown source.
+- Schema changes are applied through explicit, versioned, transactional migrations; migrations never run automatically on import or connection.
+- Manual exclusion of previously unknown companies must eventually be supported.
+
 ## Legacy data migration
 
 - The merged legacy `excluded_companies.txt` is the authoritative initial company exclusion list.
@@ -241,7 +259,8 @@ Status:
 - The project owner implemented legacy date interpolation independently; all ten date interpolation tests passed in the local development environment.
 - Company name normalization, the initial PostgreSQL schema (`companies`, `company_aliases`, `company_exclusions`), the database connection layer, and opt-in integration tests (`RUN_DB_INTEGRATION=1`) are complete.
 - Calendar-month arithmetic, the legacy exclusion model, and legacy exclusion preparation (without database writes) are implemented.
-- **Current implementation milestone: company repository foundation** (companies, aliases, exclusions).
+- The company repository foundation (companies, aliases, exclusions) is complete.
+- **Current implementation milestone (Phase 1.7): versioned migrations (002), append-only exclusion history, and application-level exclusion operations** (pending owner review).
 
 Roadmap:
 
