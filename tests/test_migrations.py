@@ -34,6 +34,7 @@ from job_hunter.migrations import (
 # an existing one.
 MIGRATION_001_SHA256 = "007ec95cfdc11273744a7d8c05a9f490977ad609f3f527f68f662a79e2caed10"
 MIGRATION_002_SHA256 = "f3f2c216770fd3081e944af462b021a2379ef1c7f8cc296ab461417e5fec96e7"
+MIGRATION_003_SHA256 = "c337914811c36036f57401356c0f9adfe039efddc2d92e958d867295b8f3fcbb"
 
 
 def sql_statements_only(text: str) -> str:
@@ -49,6 +50,7 @@ def test_load_migrations_returns_packaged_scripts_in_order():
     assert [(m.version, m.name) for m in loaded] == [
         (1, "initial"),
         (2, "exclusion_history"),
+        (3, "jobs_and_csv_datasets"),
     ]
 
 
@@ -63,6 +65,7 @@ def test_migration_001_is_the_unchanged_initial_schema():
     [
         ("001_initial.sql", MIGRATION_001_SHA256),
         ("002_exclusion_history.sql", MIGRATION_002_SHA256),
+        ("003_jobs_and_csv_datasets.sql", MIGRATION_003_SHA256),
     ],
 )
 def test_migration_files_are_pinned_byte_for_byte(filename, checksum):
@@ -74,6 +77,7 @@ def test_migration_checksums_are_pinned():
     assert [m.checksum for m in migrations.load_migrations()] == [
         MIGRATION_001_SHA256,
         MIGRATION_002_SHA256,
+        MIGRATION_003_SHA256,
     ]
 
 
@@ -184,6 +188,13 @@ def test_002_has_no_status_enum():
     sql = migration_002_sql()
     assert "create type" not in sql
     assert "is_excluded" not in sql
+
+
+def test_003_only_adds_objects_and_stores_no_poster_data():
+    sql = sql_statements_only(migrations.load_migrations()[2].sql)
+    assert not re.search(r"\b(alter|drop|truncate|update|delete|insert|cascade)\b", sql)
+    assert "poster" not in sql
+    assert "create type" not in sql
 
 
 def test_expected_columns_appear_in_migration_sql():

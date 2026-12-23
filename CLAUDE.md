@@ -207,6 +207,7 @@ Future requirement; the downloader is not implemented yet.
 - Support scheduled refreshes and a manual forced refresh.
 - Preserve manual CSV upload as an alternative to automatic retrieval.
 - Validate a new file completely before atomically activating it.
+- Refuse datasets that are unusually small compared with the active one, using a configurable threshold (datasets without any jobs are already refused by the import).
 - If a refresh fails, keep the last valid dataset and report its age.
 - Preserve job history, feedback, deduplication records, and company exclusions across dataset replacements.
 - Respect the source's terms of use and access restrictions.
@@ -281,7 +282,11 @@ Status:
 - The company repository foundation (companies, aliases, exclusions) is complete.
 - Phase 1.7 is complete: versioned migrations (002), append-only exclusion history, and application-level exclusion operations.
 - Phase 1.8 is complete: transactional legacy company exclusion import (`legacy_import_service`, CLI `python -m job_hunter.import_legacy_exclusions`, dry run unless `--apply`). The production import and a subsequent idempotency check succeeded.
-- **Current implementation milestone (Phase 1.9): manual company exclusion management** (`manual_exclusion_service`, CLI `python -m job_hunter.manage_exclusions`, usage in `docs/manual_exclusions.md`) is implemented and pending owner review.
+- Phase 1.9 is complete: manual company exclusion management (`manual_exclusion_service`, CLI `python -m job_hunter.manage_exclusions`, usage in `docs/manual_exclusions.md`).
+- Phase 2.3 is complete: persistent job storage and transactional CSV ingestion (migration 003, `job_identity`, `job_csv`, `job_repository`, `csv_import_service`, CLI `python -m job_hunter.import_jobs_csv`, dry run unless `--apply`, rules in `docs/csv_import.md`). Membership rows exist only for the active dataset of each source. Increase `job_csv.INGESTION_VERSION` when changing parsing, identity, or duplicate rules, and `job_csv.CONTENT_HASH_VERSION` when changing the hashed content.
+- Phase 2.4 is complete: production rollout of the CSV ingestion. Migration 003 was applied, and the first real import and a subsequent idempotency check succeeded.
+- Migrations 001, 002, and 003 are applied in production and must never be modified; every further schema change requires a new migration (004 or later).
+- The next implementation milestone has not been scheduled yet.
 
 Roadmap:
 

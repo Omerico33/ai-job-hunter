@@ -105,7 +105,7 @@ def test_fresh_database_is_fully_migrated(empty_schema):
     conn, schema_name = empty_schema
     assert tables_in_schema(conn, schema_name) == set()
 
-    assert migrations.apply_migrations(conn) == [1, 2]
+    assert migrations.apply_migrations(conn) == [1, 2, 3]
 
     assert tables_in_schema(conn, schema_name) == ALL_TABLES
     assert recorded_migrations(conn) == [
@@ -138,7 +138,7 @@ def test_001_database_is_upgraded_preserving_data_and_backfilling_history(empty_
     before = dump(conn)
     assert tables_in_schema(conn, schema_name) == INITIAL_TABLES
 
-    assert migrations.apply_migrations(conn) == [1, 2]
+    assert migrations.apply_migrations(conn) == [1, 2, 3]
 
     assert tables_in_schema(conn, schema_name) == ALL_TABLES
     assert dump(conn) == before
@@ -164,6 +164,42 @@ def test_001_database_is_upgraded_preserving_data_and_backfilling_history(empty_
     # A second run neither re-applies nor duplicates the backfill.
     assert migrations.apply_migrations(conn) == []
     assert history_count(conn) == 2
+
+
+def test_version_2_database_is_upgraded_preserving_data(empty_schema):
+    conn, schema_name = empty_schema
+    known = migrations.load_migrations()
+    assert migrations.apply_migrations(conn, migrations=known[:2]) == [1, 2]
+    ids = seed_initial_data(conn)
+    svc.cancel_exclusion(conn, ids["forever"], as_of=dt.date(2030, 3, 1),
+                         source=ExclusionSource.MANUAL)
+    before = (dump(conn), history_count(conn), recorded_migrations(conn))
+
+    assert migrations.apply_migrations(conn) == [3]
+
+    assert tables_in_schema(conn, schema_name) == ALL_TABLES
+    assert (dump(conn), history_count(conn)) == before[:2]
+    assert recorded_migrations(conn)[:2] == before[2]
+    assert migrations.apply_migrations(conn) == []
+
+
+def test_failed_003_leaves_a_version_2_database_untouched(empty_schema):
+    conn, schema_name = empty_schema
+    known = migrations.load_migrations()
+    migrations.apply_migrations(conn, migrations=known[:2])
+    seed_initial_data(conn)
+    before = (dump(conn), tables_in_schema(conn, schema_name), recorded_migrations(conn))
+    failing = Migration(3, known[2].name, known[2].sql + "\nSELECT 1/0;")
+
+    with pytest.raises(errors.DivisionByZero):
+        migrations.apply_migrations(conn, migrations=[*known[:2], failing])
+
+    assert (dump(conn), tables_in_schema(conn, schema_name), recorded_migrations(conn)) == before
+
+
+def test_rerunning_003_script_changes_nothing(db_conn):
+    db_conn.execute(migrations.load_migrations()[2].sql)
+    migrations.verify_schema(db_conn)
 
 
 def test_rerunning_002_script_does_not_duplicate_backfill(db_conn):
@@ -351,10 +387,22 @@ def _drop_constraint(conn: psycopg.Connection, table: str, contype: str) -> None
          "companies unique key"),
         (lambda c: c.execute("DROP INDEX company_exclusion_history_company_event_idx"),
          "company_exclusion_history index"),
+        (lambda c: c.execute("ALTER TABLE jobs ADD COLUMN poster_full_name TEXT"),
+         "jobs.poster_full_name is unexpected"),
+        (lambda c: c.execute("ALTER TABLE jobs DROP CONSTRAINT jobs_content_hash_format"),
+         "jobs CHECK"),
+        (lambda c: _drop_constraint(c, "active_csv_datasets", "f"),
+         "active_csv_datasets foreign key"),
+        (lambda c: _drop_constraint(c, "job_identities", "p"),
+         "job_identities primary key"),
+        (lambda c: c.execute("DROP INDEX jobs_company_id_idx"),
+         "jobs index"),
     ],
     ids=["trigger-disabled", "trigger-dropped", "trigger-function-replaced",
          "check-dropped", "foreign-key-dropped", "unique-dropped", "unique-added",
-         "index-dropped"],
+         "index-dropped", "job-column-added", "job-check-dropped",
+         "active-dataset-foreign-key-dropped", "job-identity-key-dropped",
+         "job-index-dropped"],
 )
 def test_schema_drift_after_migration_is_detected(db_conn, drift, problem):
     migrations.verify_schema(db_conn)  # the migrated schema itself passes
@@ -412,11 +460,11 @@ def test_edited_migration_is_rejected(db_conn):
 
 def test_database_newer_than_code_is_rejected(db_conn):
     db_conn.execute(
-        "INSERT INTO schema_migrations (version, name, checksum) VALUES (3, 'future', 'x')"
+        "INSERT INTO schema_migrations (version, name, checksum) VALUES (4, 'future', 'x')"
     )
     with pytest.raises(MigrationError, match="unknown"):
         migrations.apply_migrations(db_conn)
-    assert len(recorded_migrations(db_conn)) == 3
+    assert len(recorded_migrations(db_conn)) == 4
 
 
 # --- the history table -------------------------------------------------------
@@ -531,4 +579,4 @@ def test_concurrent_migration_runs_are_serialized(committed_schema, background, 
         wait_until_blocked(observer, call, waiter=second_pid, holder=first_pid)
     assert call.outcome() == []
 
-    assert len(recorded_migrations(observer)) == 2
+    assert len(recorded_migrations(observer)) == 3

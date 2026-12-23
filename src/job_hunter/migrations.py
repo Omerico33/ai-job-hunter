@@ -7,7 +7,7 @@ applied only when ``apply_migrations()`` is called, e.g.::
     from job_hunter import db, migrations
 
     with db.connect() as conn:
-        applied = migrations.apply_migrations(conn)   # e.g. [1, 2], or [] if current
+        applied = migrations.apply_migrations(conn)   # e.g. [1, 2, 3], or [] if current
 
 Applied migrations are recorded in ``schema_migrations`` (version, name,
 SHA-256 checksum, time). A run:
@@ -35,8 +35,8 @@ migrations in the same run.
 
 A database initialized before this module existed (``db.initialize_schema``,
 i.e. 001 without ``schema_migrations``) is upgraded the same way: 001 is
-repeatable and therefore a no-op on such a database, 002 is applied, and the
-final verification rejects the run if the existing tables differ from what
+repeatable and therefore a no-op on such a database, the later migrations are
+applied, and the final verification rejects the run if the existing tables differ from what
 001 would have created.
 """
 
@@ -162,6 +162,9 @@ _SNAPSHOT_COLUMNS: dict[str, ColumnSpec] = {
 _OPERATIONS = frozenset({"CREATE", "REEXCLUDE", "EDIT", "CANCEL", "BACKFILL"})
 _SOURCES = frozenset({"LEGACY_IMPORT", "MANUAL", "APPLY_FEEDBACK", "UNKNOWN"})
 _COMPANY_FK = ForeignKeySpec(("company_id",), "companies", ("company_id",))
+_JOB_FK = ForeignKeySpec(("job_id",), "jobs", ("job_id",))
+_DATASET_FK = ForeignKeySpec(("dataset_id",), "csv_datasets", ("dataset_id",))
+_SHA256_PATTERN = frozenset({"^[0-9a-f]{64}$"})
 _HISTORY_REJECT_FUNCTION = "company_exclusion_history_reject_change"
 
 EXPECTED_COLUMNS: ExpectedColumns = {
@@ -198,6 +201,62 @@ EXPECTED_COLUMNS: ExpectedColumns = {
         **_SNAPSHOT_COLUMNS,
         "event_reason": ("text", True),
     },
+    "jobs": {
+        "job_id": ("bigint", False),
+        "title": ("text", True),
+        "company_name": ("text", True),
+        "conflicting_company_names": ("ARRAY", True),
+        "company_id": ("bigint", True),
+        "location": ("text", True),
+        "experience_level": ("text", True),
+        "work_type": ("text", True),
+        "job_classification": ("text", True),
+        "description_preview": ("text", True),
+        "content_hash": ("text", False),
+        "content_changed_at": ("timestamp with time zone", False),
+        "applications_count": ("text", True),
+        "job_url": ("text", False),
+        "apply_url": ("text", True),
+        "first_seen_at": ("timestamp with time zone", False),
+        "last_seen_at": ("timestamp with time zone", False),
+    },
+    "job_identities": {
+        "identity_source": ("text", False),
+        "external_id": ("text", False),
+        "job_id": ("bigint", False),
+    },
+    "csv_datasets": {
+        "dataset_id": ("bigint", False),
+        "source": ("text", False),
+        "file_sha256": ("text", False),
+        "ingestion_version": ("integer", False),
+        "file_size_bytes": ("bigint", False),
+        "row_count": ("integer", False),
+        "job_count": ("integer", False),
+        "duplicate_row_count": ("integer", False),
+        "conflicting_job_count": ("integer", False),
+        "employer_conflict_count": ("integer", False),
+    },
+    "csv_dataset_jobs": {
+        "dataset_id": ("bigint", False),
+        "job_id": ("bigint", False),
+        "row_number": ("integer", False),
+    },
+    "csv_imports": {
+        "import_id": ("bigint", False),
+        "dataset_id": ("bigint", False),
+        "previous_dataset_id": ("bigint", True),
+        "imported_at": ("timestamp with time zone", False),
+        "new_job_count": ("integer", False),
+        "changed_job_count": ("integer", False),
+        "returning_job_count": ("integer", False),
+        "deactivated_job_count": ("integer", False),
+    },
+    "active_csv_datasets": {
+        "source": ("text", False),
+        "dataset_id": ("bigint", False),
+        "activated_at": ("timestamp with time zone", False),
+    },
 }
 
 EXPECTED_PRIMARY_KEYS: Mapping[str, KeyColumns] = {
@@ -206,6 +265,12 @@ EXPECTED_PRIMARY_KEYS: Mapping[str, KeyColumns] = {
     "company_aliases": ("alias_id",),
     "company_exclusions": ("company_id",),
     "company_exclusion_history": ("event_id",),
+    "jobs": ("job_id",),
+    "job_identities": ("identity_source", "external_id"),
+    "csv_datasets": ("dataset_id",),
+    "csv_dataset_jobs": ("dataset_id", "job_id"),
+    "csv_imports": ("import_id",),
+    "active_csv_datasets": ("source",),
 }
 
 EXPECTED_SCHEMA = SchemaDescription(
@@ -220,6 +285,16 @@ EXPECTED_SCHEMA = SchemaDescription(
         "company_aliases": frozenset({("alias_id",), ("company_id", "normalized_alias")}),
         "company_exclusions": frozenset({("company_id",)}),
         "company_exclusion_history": frozenset({("event_id",)}),
+        "jobs": frozenset({("job_id",)}),
+        "job_identities": frozenset({("identity_source", "external_id")}),
+        "csv_datasets": frozenset({
+            ("dataset_id",),
+            ("source", "file_sha256", "ingestion_version"),
+            ("dataset_id", "source"),
+        }),
+        "csv_dataset_jobs": frozenset({("dataset_id", "job_id")}),
+        "csv_imports": frozenset({("import_id",)}),
+        "active_csv_datasets": frozenset({("source",)}),
     },
     indexes={
         "companies": frozenset({IndexSpec("companies_normalized_name_idx", ("normalized_name",))}),
@@ -229,6 +304,10 @@ EXPECTED_SCHEMA = SchemaDescription(
         "company_exclusion_history": frozenset(
             {IndexSpec("company_exclusion_history_company_event_idx", ("company_id", "event_id"))}
         ),
+        "jobs": frozenset({IndexSpec("jobs_company_id_idx", ("company_id",))}),
+        "job_identities": frozenset({IndexSpec("job_identities_job_id_idx", ("job_id",))}),
+        "csv_dataset_jobs": frozenset({IndexSpec("csv_dataset_jobs_job_id_idx", ("job_id",))}),
+        "csv_imports": frozenset({IndexSpec("csv_imports_dataset_id_idx", ("dataset_id",))}),
     },
     foreign_keys={
         "schema_migrations": frozenset(),
@@ -236,6 +315,17 @@ EXPECTED_SCHEMA = SchemaDescription(
         "company_aliases": frozenset({_COMPANY_FK}),
         "company_exclusions": frozenset({_COMPANY_FK}),
         "company_exclusion_history": frozenset({_COMPANY_FK}),
+        "jobs": frozenset({_COMPANY_FK}),
+        "job_identities": frozenset({_JOB_FK}),
+        "csv_datasets": frozenset(),
+        "csv_dataset_jobs": frozenset({_DATASET_FK, _JOB_FK}),
+        "csv_imports": frozenset({
+            _DATASET_FK,
+            ForeignKeySpec(("previous_dataset_id",), "csv_datasets", ("dataset_id",)),
+        }),
+        "active_csv_datasets": frozenset({
+            ForeignKeySpec(("dataset_id", "source"), "csv_datasets", ("dataset_id", "source")),
+        }),
     },
     checks={
         "schema_migrations": (),
@@ -253,6 +343,22 @@ EXPECTED_SCHEMA = SchemaDescription(
             ),
             CheckSpec(frozenset({"operation", "source"}), frozenset({"BACKFILL", "UNKNOWN"})),
         ),
+        "jobs": (
+            CheckSpec(frozenset({"content_hash"}), _SHA256_PATTERN),
+            CheckSpec(frozenset({"first_seen_at", "last_seen_at"})),
+            CheckSpec(frozenset({"company_name", "conflicting_company_names"})),
+        ),
+        "job_identities": (),
+        "csv_datasets": (
+            CheckSpec(frozenset({"file_sha256"}), _SHA256_PATTERN),
+            CheckSpec(frozenset({
+                "row_count", "job_count", "duplicate_row_count",
+                "conflicting_job_count", "employer_conflict_count",
+            })),
+        ),
+        "csv_dataset_jobs": (),
+        "csv_imports": (),
+        "active_csv_datasets": (),
     },
     triggers={
         "schema_migrations": frozenset(),
@@ -271,6 +377,12 @@ EXPECTED_SCHEMA = SchemaDescription(
                 _HISTORY_REJECT_FUNCTION,
             ),
         }),
+        "jobs": frozenset(),
+        "job_identities": frozenset(),
+        "csv_datasets": frozenset(),
+        "csv_dataset_jobs": frozenset(),
+        "csv_imports": frozenset(),
+        "active_csv_datasets": frozenset(),
     },
 )
 

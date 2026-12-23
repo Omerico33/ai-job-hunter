@@ -24,6 +24,7 @@ job_hunter = ["sql/*.sql"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]  # shared synthetic data modules
 markers = [
     "integration: PostgreSQL integration tests; skipped unless RUN_DB_INTEGRATION=1",
 ]
