@@ -323,8 +323,14 @@ def get_active_job_ids(conn: psycopg.Connection, source: str) -> set[int]:
     return set() if active is None else get_dataset_job_ids(conn, active.dataset_id)
 
 
-def get_active_screening_jobs(conn: psycopg.Connection, source: str) -> list[ScreeningJob]:
-    """Return the jobs of the active dataset of ``source`` by ID, with one query."""
+def get_active_screening_jobs(
+    conn: psycopg.Connection, source: str, *, job_id: int | None = None
+) -> list[ScreeningJob]:
+    """Return the jobs of the active dataset of ``source`` by ID, with one query.
+
+    With ``job_id``, return only that job, or nothing if it is not active.
+    """
+    only_job = "" if job_id is None else "AND j.job_id = %(job_id)s "
     with conn.cursor(row_factory=class_row(ScreeningJob)) as cursor:
         return cursor.execute(
             "SELECT j.job_id, j.title, j.company_name, j.conflicting_company_names, "
@@ -332,8 +338,8 @@ def get_active_screening_jobs(conn: psycopg.Connection, source: str) -> list[Scr
             "FROM active_csv_datasets AS a "
             "JOIN csv_dataset_jobs AS m ON m.dataset_id = a.dataset_id "
             "JOIN jobs AS j ON j.job_id = m.job_id "
-            "WHERE a.source = %s ORDER BY j.job_id",
-            (source,),
+            f"WHERE a.source = %(source)s {only_job}ORDER BY j.job_id",
+            {"source": source, "job_id": job_id},
         ).fetchall()
 
 

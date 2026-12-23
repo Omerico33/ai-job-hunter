@@ -53,3 +53,17 @@ def test_invalid_default_months(monkeypatch, value):
     monkeypatch.setenv(config.EXCLUSION_MONTHS_ENV_VAR, value)
     with pytest.raises(config.ConfigurationError):
         config.get_default_exclusion_months()
+
+
+def test_search_limits(monkeypatch):
+    monkeypatch.delenv(config.MAX_MATCHES_ENV_VAR, raising=False)
+    monkeypatch.delenv(config.MAX_SECONDS_ENV_VAR, raising=False)
+    limits = config.get_search_limits()
+    assert (limits.max_matches, limits.max_seconds) == (3, 1800)
+    monkeypatch.setenv(config.MAX_MATCHES_ENV_VAR, "5")
+    monkeypatch.setenv(config.MAX_SECONDS_ENV_VAR, "60")
+    limits = config.get_search_limits()
+    assert (limits.max_matches, limits.max_seconds) == (5, 60)
+    monkeypatch.setenv(config.MAX_SECONDS_ENV_VAR, "0")
+    with pytest.raises(config.ConfigurationError, match=config.MAX_SECONDS_ENV_VAR):
+        config.get_search_limits()

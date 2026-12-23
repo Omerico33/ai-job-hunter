@@ -105,7 +105,7 @@ def test_fresh_database_is_fully_migrated(empty_schema):
     conn, schema_name = empty_schema
     assert tables_in_schema(conn, schema_name) == set()
 
-    assert migrations.apply_migrations(conn) == [1, 2, 3]
+    assert migrations.apply_migrations(conn) == [1, 2, 3, 4]
 
     assert tables_in_schema(conn, schema_name) == ALL_TABLES
     assert recorded_migrations(conn) == [
@@ -138,7 +138,7 @@ def test_001_database_is_upgraded_preserving_data_and_backfilling_history(empty_
     before = dump(conn)
     assert tables_in_schema(conn, schema_name) == INITIAL_TABLES
 
-    assert migrations.apply_migrations(conn) == [1, 2, 3]
+    assert migrations.apply_migrations(conn) == [1, 2, 3, 4]
 
     assert tables_in_schema(conn, schema_name) == ALL_TABLES
     assert dump(conn) == before
@@ -175,7 +175,7 @@ def test_version_2_database_is_upgraded_preserving_data(empty_schema):
                          source=ExclusionSource.MANUAL)
     before = (dump(conn), history_count(conn), recorded_migrations(conn))
 
-    assert migrations.apply_migrations(conn) == [3]
+    assert migrations.apply_migrations(conn) == [3, 4]
 
     assert tables_in_schema(conn, schema_name) == ALL_TABLES
     assert (dump(conn), history_count(conn)) == before[:2]
@@ -197,8 +197,49 @@ def test_failed_003_leaves_a_version_2_database_untouched(empty_schema):
     assert (dump(conn), tables_in_schema(conn, schema_name), recorded_migrations(conn)) == before
 
 
-def test_rerunning_003_script_changes_nothing(db_conn):
-    db_conn.execute(migrations.load_migrations()[2].sql)
+def version_3_database(conn: psycopg.Connection) -> tuple:
+    """Migrate to version 3 with a job; return the data that 004 must preserve."""
+    known = migrations.load_migrations()
+    assert migrations.apply_migrations(conn, migrations=known[:3]) == [1, 2, 3]
+    seed_initial_data(conn)
+    conn.execute(
+        "INSERT INTO jobs (title, content_hash, content_changed_at, job_url, "
+        " first_seen_at, last_seen_at) "
+        "VALUES ('Engineer', repeat('a', 64), now(), 'https://example.com/1', now(), now())"
+    )
+    return version_3_contents(conn)
+
+
+def version_3_contents(conn: psycopg.Connection) -> tuple:
+    jobs = conn.execute("SELECT * FROM jobs ORDER BY job_id").fetchall()
+    return dump(conn), jobs, history_count(conn), recorded_migrations(conn)[:3]
+
+
+def test_version_3_database_is_upgraded_preserving_data(empty_schema):
+    conn, schema_name = empty_schema
+    before = version_3_database(conn)
+    assert migrations.apply_migrations(conn) == [4]
+    assert tables_in_schema(conn, schema_name) == ALL_TABLES
+    assert version_3_contents(conn) == before
+    assert migrations.apply_migrations(conn) == []
+
+
+def test_failed_004_leaves_a_version_3_database_untouched(empty_schema):
+    conn, schema_name = empty_schema
+    before = version_3_database(conn)
+    tables = tables_in_schema(conn, schema_name)
+    known = migrations.load_migrations()
+    failing = Migration(4, known[3].name, known[3].sql + "\nSELECT 1/0;")
+    with pytest.raises(errors.DivisionByZero):
+        migrations.apply_migrations(conn, migrations=[*known[:3], failing])
+    assert version_3_contents(conn) == before
+    assert tables_in_schema(conn, schema_name) == tables
+    assert len(recorded_migrations(conn)) == 3
+
+
+@pytest.mark.parametrize("index", [2, 3], ids=["003", "004"])
+def test_rerunning_a_script_changes_nothing(db_conn, index):
+    db_conn.execute(migrations.load_migrations()[index].sql)
     migrations.verify_schema(db_conn)
 
 
@@ -397,12 +438,27 @@ def _drop_constraint(conn: psycopg.Connection, table: str, contype: str) -> None
          "job_identities primary key"),
         (lambda c: c.execute("DROP INDEX jobs_company_id_idx"),
          "jobs index"),
+        (lambda c: c.execute("ALTER TABLE search_runs DROP CONSTRAINT search_runs_results"),
+         "search_runs CHECK"),
+        (lambda c: _drop_constraint(c, "search_lock", "p"),
+         "search_lock primary key"),
+        (lambda c: c.execute(
+            "ALTER TABLE job_progress DROP CONSTRAINT job_progress_next_attempt"),
+         "job_progress CHECK"),
+        (lambda c: _drop_constraint(c, "presented_jobs", "p"),
+         "presented_jobs primary key"),
+        (lambda c: _drop_constraint(c, "presented_jobs", "f"),
+         "presented_jobs foreign key"),
+        (lambda c: c.execute("DROP INDEX verified_matches_job_id_idx"),
+         "verified_matches index"),
     ],
     ids=["trigger-disabled", "trigger-dropped", "trigger-function-replaced",
          "check-dropped", "foreign-key-dropped", "unique-dropped", "unique-added",
          "index-dropped", "job-column-added", "job-check-dropped",
          "active-dataset-foreign-key-dropped", "job-identity-key-dropped",
-         "job-index-dropped"],
+         "job-index-dropped", "run-check-dropped", "search-lock-key-dropped",
+         "progress-check-dropped", "presented-key-dropped", "presented-foreign-key-dropped",
+         "match-index-dropped"],
 )
 def test_schema_drift_after_migration_is_detected(db_conn, drift, problem):
     migrations.verify_schema(db_conn)  # the migrated schema itself passes
@@ -460,11 +516,11 @@ def test_edited_migration_is_rejected(db_conn):
 
 def test_database_newer_than_code_is_rejected(db_conn):
     db_conn.execute(
-        "INSERT INTO schema_migrations (version, name, checksum) VALUES (4, 'future', 'x')"
+        "INSERT INTO schema_migrations (version, name, checksum) VALUES (5, 'future', 'x')"
     )
     with pytest.raises(MigrationError, match="unknown"):
         migrations.apply_migrations(db_conn)
-    assert len(recorded_migrations(db_conn)) == 4
+    assert len(recorded_migrations(db_conn)) == 5
 
 
 # --- the history table -------------------------------------------------------
@@ -579,4 +635,4 @@ def test_concurrent_migration_runs_are_serialized(committed_schema, background, 
         wait_until_blocked(observer, call, waiter=second_pid, holder=first_pid)
     assert call.outcome() == []
 
-    assert len(recorded_migrations(observer)) == 3
+    assert len(recorded_migrations(observer)) == 4

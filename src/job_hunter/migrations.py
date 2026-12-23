@@ -7,7 +7,7 @@ applied only when ``apply_migrations()`` is called, e.g.::
     from job_hunter import db, migrations
 
     with db.connect() as conn:
-        applied = migrations.apply_migrations(conn)   # e.g. [1, 2, 3], or [] if current
+        applied = migrations.apply_migrations(conn)   # e.g. [1, 2, 3, 4], or [] if current
 
 Applied migrations are recorded in ``schema_migrations`` (version, name,
 SHA-256 checksum, time). A run:
@@ -164,8 +164,23 @@ _SOURCES = frozenset({"LEGACY_IMPORT", "MANUAL", "APPLY_FEEDBACK", "UNKNOWN"})
 _COMPANY_FK = ForeignKeySpec(("company_id",), "companies", ("company_id",))
 _JOB_FK = ForeignKeySpec(("job_id",), "jobs", ("job_id",))
 _DATASET_FK = ForeignKeySpec(("dataset_id",), "csv_datasets", ("dataset_id",))
+_RUN_FK = ForeignKeySpec(("run_id",), "search_runs", ("run_id",))
 _SHA256_PATTERN = frozenset({"^[0-9a-f]{64}$"})
 _HISTORY_REJECT_FUNCTION = "company_exclusion_history_reject_change"
+
+_COVERAGE_COUNTERS = ("active_jobs", "filtered_jobs", "settled_jobs", "waiting_jobs", "due_jobs")
+_RESULT_COUNTERS = (
+    "attempted_jobs", "processed_jobs", "non_match_jobs", "failed_jobs", "deferred_jobs",
+    "verified_jobs", "unresolved_match_jobs",
+)
+_RUN_OUTCOMES = frozenset({"COMPLETED", "INTERRUPTED", "FAILED", "REFUSED"})
+_TERMINATION_REASONS = frozenset({
+    "MATCH_LIMIT", "TIME_LIMIT", "BUDGET_EXHAUSTED", "NO_ELIGIBLE_WORK", "ALL_DEFERRED",
+    "INTERRUPTED", "LEASE_EXPIRED", "CRITICAL_FAILURE", "ALREADY_RUNNING",
+})
+_JOB_STATES = frozenset({
+    "IN_PROGRESS", "PROCESSED", "NON_MATCH", "RETRYABLE_FAILURE", "DEFERRED", "VERIFIED_MATCH",
+})
 
 EXPECTED_COLUMNS: ExpectedColumns = {
     "schema_migrations": {
@@ -257,6 +272,52 @@ EXPECTED_COLUMNS: ExpectedColumns = {
         "dataset_id": ("bigint", False),
         "activated_at": ("timestamp with time zone", False),
     },
+    "search_runs": {
+        "run_id": ("bigint", False),
+        "mode": ("text", False),
+        "source": ("text", False),
+        "policy_fingerprint": ("text", False),
+        "max_matches": ("integer", False),
+        "max_seconds": ("integer", False),
+        "started_at": ("timestamp with time zone", False),
+        "finished_at": ("timestamp with time zone", True),
+        "outcome": ("text", True),
+        "termination_reason": ("text", True),
+        **{name: ("integer", False) for name in (*_COVERAGE_COUNTERS, *_RESULT_COUNTERS)},
+        "skipped_jobs": ("integer", False),
+        "recommendable_jobs": ("integer", False),
+    },
+    "search_lock": {
+        "lock_name": ("text", False),
+        "run_id": ("bigint", True),
+        "lease_expires_at": ("timestamp with time zone", True),
+    },
+    "job_progress": {
+        "job_id": ("bigint", False),
+        "state": ("text", False),
+        "content_hash": ("text", False),
+        "policy_fingerprint": ("text", False),
+        "reason_code": ("text", True),
+        "failure_count": ("integer", False),
+        "next_attempt_at": ("timestamp with time zone", True),
+        "attempted_at": ("timestamp with time zone", False),
+        "last_run_id": ("bigint", False),
+    },
+    "verified_matches": {
+        "match_id": ("bigint", False),
+        "job_id": ("bigint", False),
+        "run_id": ("bigint", False),
+        "content_hash": ("text", False),
+        "policy_fingerprint": ("text", False),
+        "verification_kind": ("text", False),
+        "verification_url": ("text", False),
+        "verified_at": ("timestamp with time zone", False),
+    },
+    "presented_jobs": {
+        "job_id": ("bigint", False),
+        "match_id": ("bigint", False),
+        "presented_at": ("timestamp with time zone", False),
+    },
 }
 
 EXPECTED_PRIMARY_KEYS: Mapping[str, KeyColumns] = {
@@ -271,6 +332,11 @@ EXPECTED_PRIMARY_KEYS: Mapping[str, KeyColumns] = {
     "csv_dataset_jobs": ("dataset_id", "job_id"),
     "csv_imports": ("import_id",),
     "active_csv_datasets": ("source",),
+    "search_runs": ("run_id",),
+    "search_lock": ("lock_name",),
+    "job_progress": ("job_id",),
+    "verified_matches": ("match_id",),
+    "presented_jobs": ("job_id",),
 }
 
 EXPECTED_SCHEMA = SchemaDescription(
@@ -295,6 +361,11 @@ EXPECTED_SCHEMA = SchemaDescription(
         "csv_dataset_jobs": frozenset({("dataset_id", "job_id")}),
         "csv_imports": frozenset({("import_id",)}),
         "active_csv_datasets": frozenset({("source",)}),
+        "search_runs": frozenset({("run_id",)}),
+        "search_lock": frozenset({("lock_name",)}),
+        "job_progress": frozenset({("job_id",)}),
+        "verified_matches": frozenset({("match_id",), ("match_id", "job_id")}),
+        "presented_jobs": frozenset({("job_id",)}),
     },
     indexes={
         "companies": frozenset({IndexSpec("companies_normalized_name_idx", ("normalized_name",))}),
@@ -308,6 +379,11 @@ EXPECTED_SCHEMA = SchemaDescription(
         "job_identities": frozenset({IndexSpec("job_identities_job_id_idx", ("job_id",))}),
         "csv_dataset_jobs": frozenset({IndexSpec("csv_dataset_jobs_job_id_idx", ("job_id",))}),
         "csv_imports": frozenset({IndexSpec("csv_imports_dataset_id_idx", ("dataset_id",))}),
+        "job_progress": frozenset({IndexSpec("job_progress_last_run_id_idx", ("last_run_id",))}),
+        "verified_matches": frozenset({
+            IndexSpec("verified_matches_job_id_idx", ("job_id",)),
+            IndexSpec("verified_matches_run_id_idx", ("run_id",)),
+        }),
     },
     foreign_keys={
         "schema_migrations": frozenset(),
@@ -325,6 +401,16 @@ EXPECTED_SCHEMA = SchemaDescription(
         }),
         "active_csv_datasets": frozenset({
             ForeignKeySpec(("dataset_id", "source"), "csv_datasets", ("dataset_id", "source")),
+        }),
+        "search_runs": frozenset(),
+        "search_lock": frozenset({_RUN_FK}),
+        "job_progress": frozenset({
+            _JOB_FK,
+            ForeignKeySpec(("last_run_id",), "search_runs", ("run_id",)),
+        }),
+        "verified_matches": frozenset({_JOB_FK, _RUN_FK}),
+        "presented_jobs": frozenset({
+            ForeignKeySpec(("match_id", "job_id"), "verified_matches", ("match_id", "job_id")),
         }),
     },
     checks={
@@ -359,6 +445,31 @@ EXPECTED_SCHEMA = SchemaDescription(
         "csv_dataset_jobs": (),
         "csv_imports": (),
         "active_csv_datasets": (),
+        "search_runs": (
+            CheckSpec(frozenset({"mode"}), frozenset({"CSV", "WEB"})),
+            CheckSpec(frozenset({"outcome"}), _RUN_OUTCOMES),
+            CheckSpec(frozenset({"termination_reason"}), _TERMINATION_REASONS),
+            CheckSpec(frozenset({"finished_at", "outcome", "termination_reason"})),
+            CheckSpec(frozenset({"max_matches", "max_seconds"})),
+            CheckSpec(frozenset(_COVERAGE_COUNTERS)),
+            CheckSpec(frozenset(_RESULT_COUNTERS)),
+        ),
+        "search_lock": (
+            CheckSpec(frozenset({"lock_name"}), frozenset({"search"})),
+            CheckSpec(frozenset({"run_id", "lease_expires_at"})),
+        ),
+        "job_progress": (
+            CheckSpec(frozenset({"state"}), _JOB_STATES),
+            CheckSpec(
+                frozenset({"next_attempt_at", "state"}),
+                frozenset({"RETRYABLE_FAILURE", "DEFERRED"}),
+            ),
+            CheckSpec(frozenset({"failure_count"})),
+        ),
+        "verified_matches": (
+            CheckSpec(frozenset({"verification_kind"}), frozenset({"EMPLOYER_WEBSITE", "ATS"})),
+        ),
+        "presented_jobs": (),
     },
     triggers={
         "schema_migrations": frozenset(),
@@ -383,6 +494,11 @@ EXPECTED_SCHEMA = SchemaDescription(
         "csv_dataset_jobs": frozenset(),
         "csv_imports": frozenset(),
         "active_csv_datasets": frozenset(),
+        "search_runs": frozenset(),
+        "search_lock": frozenset(),
+        "job_progress": frozenset(),
+        "verified_matches": frozenset(),
+        "presented_jobs": frozenset(),
     },
 )
 
