@@ -32,6 +32,8 @@ def service(monkeypatch):
     monkeypatch.setattr(csv_import_service, "apply_import", fake.apply_import)
     fake.connect.return_value = mock.MagicMock()
     fake.connect.return_value.__exit__.return_value = False
+    fake.transaction = fake.connect.return_value.__enter__.return_value.transaction.return_value
+    fake.transaction.__exit__.return_value = False
     monkeypatch.setattr(db, "connect", fake.connect)
     return fake
 
@@ -117,11 +119,33 @@ def test_failures_are_reported_without_details(source_file, service, capsys, err
     assert "Import committed" not in output.out
 
 
-def test_failed_commit_is_not_reported_as_success(source_file, service, capsys):
-    service.connect.return_value.__exit__.side_effect = psycopg.OperationalError("secret")
+@pytest.mark.parametrize("commit", ["transaction", "connection"])
+def test_failed_commit_has_an_unknown_outcome(source_file, service, capsys, commit):
+    block = service.transaction if commit == "transaction" else service.connect.return_value
+    block.__exit__.side_effect = psycopg.OperationalError("secret")
     assert cli.main([str(source_file), "--apply"]) == 1
     output = capsys.readouterr()
-    assert "New jobs" not in output.out and "secret" not in output.err
+    assert "New jobs" not in output.out and "Import committed" not in output.out
+    assert "unknown whether the import was saved" in output.err
+    assert "nothing was written" not in output.err and "secret" not in output.err
+
+
+def test_failure_before_the_commit_wrote_nothing(source_file, service, capsys):
+    service.apply_import.side_effect = psycopg.OperationalError("secret")
+    assert cli.main([str(source_file), "--apply"]) == 1
+    err = capsys.readouterr().err
+    assert "nothing was written" in err and "unknown" not in err
+
+
+@pytest.mark.parametrize("options", [[], ["--apply"]])
+def test_lost_connection_without_changes_is_not_an_unknown_outcome(
+    source_file, service, capsys, options
+):
+    service.apply_import.return_value = ImportSummary(already_active=True)
+    service.connect.return_value.__exit__.side_effect = psycopg.OperationalError("secret")
+    assert cli.main([str(source_file), *options]) == 1
+    err = capsys.readouterr().err
+    assert "nothing was written" in err and "unknown" not in err
 
 
 def test_service_rejects_bad_arguments_before_using_the_connection():

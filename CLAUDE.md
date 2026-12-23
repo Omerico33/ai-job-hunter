@@ -40,13 +40,19 @@ Prefer simple, modular architecture over unnecessary frameworks.
 - Do not reject CSV candidates early based on seniority, programming languages, technologies, experience requirements, or missing descriptions.
 - CSV preliminary screening may only:
   - reject jobs at definitively excluded employers;
-  - reject roles whose descriptions clearly establish that they are non-development or primarily managerial;
+  - reject roles whose titles or descriptions clearly establish that they are non-development or primarily managerial;
   - perform technical deduplication;
   - suppress previously presented jobs.
 - Jobs with missing or ambiguous descriptions must remain eligible for description enrichment.
 - Geographic search targets, including remote-work eligibility, must be configurable.
 - In CSV mode, geographic eligibility must not be used as an early rejection filter.
 - Evaluate professional fit using the complete job description.
+- Managerial role policy:
+  - The owner seeks exclusively hands-on software development roles without actual managerial responsibilities.
+  - During full job evaluation, actual people, team, project, or organizational management responsibilities are a hard rejection criterion, even if the position also involves substantial coding.
+  - Technical leadership, architecture, code ownership, mentoring, and code reviews are not management responsibilities and must not cause a rejection as managerial.
+  - Job titles alone may be misleading: full evaluation decides by the responsibilities in the complete description, not by the title.
+  - Preliminary screening stays conservative: clearly managerial titles may be filtered, while ambiguous or mixed titles must remain eligible for full-description review.
 - Distinguish mandatory requirements from preferred qualifications.
 - Allow reasonable professional stretch opportunities.
 - Never fabricate candidate experience.
@@ -283,8 +289,9 @@ Status:
 - Phase 1.7 is complete: versioned migrations (002), append-only exclusion history, and application-level exclusion operations.
 - Phase 1.8 is complete: transactional legacy company exclusion import (`legacy_import_service`, CLI `python -m job_hunter.import_legacy_exclusions`, dry run unless `--apply`). The production import and a subsequent idempotency check succeeded.
 - Phase 1.9 is complete: manual company exclusion management (`manual_exclusion_service`, CLI `python -m job_hunter.manage_exclusions`, usage in `docs/manual_exclusions.md`).
-- Phase 2.3 is complete: persistent job storage and transactional CSV ingestion (migration 003, `job_identity`, `job_csv`, `job_repository`, `csv_import_service`, CLI `python -m job_hunter.import_jobs_csv`, dry run unless `--apply`, rules in `docs/csv_import.md`). Membership rows exist only for the active dataset of each source. Increase `job_csv.INGESTION_VERSION` when changing parsing, identity, or duplicate rules, and `job_csv.CONTENT_HASH_VERSION` when changing the hashed content.
+- Phase 2.3 is complete: persistent job storage and transactional CSV ingestion (migration 003, `job_identity`, `job_csv`, `job_repository`, `csv_import_service`, CLI `python -m job_hunter.import_jobs_csv`, dry run unless `--apply`, rules in `docs/csv_import.md`). Membership rows exist only for the active dataset of each source. Increase `job_csv.INGESTION_VERSION` when changing parsing, identity, or duplicate rules. When changing the hashed content, increase both `job_csv.CONTENT_HASH_VERSION` and `job_csv.INGESTION_VERSION`; otherwise the active file is not reprocessed.
 - Phase 2.4 is complete: production rollout of the CSV ingestion. Migration 003 was applied, and the first real import and a subsequent idempotency check succeeded.
+- Phase 2.5 is complete: company matching and deterministic pre-screening of the active CSV dataset (`company_matching`, `role_screening`, `job_screening`, read-only CLI `python -m job_hunter.prescreen_jobs`, rules in `docs/job_prescreening.md`). Results are never stored. A unique name match is provisional: it may filter a job, but a job must not be recommended before its employer is explicitly resolved (`jobs.company_id`) and its eligibility checked again. Ambiguous or conflicting employers are never rejected.
 - Migrations 001, 002, and 003 are applied in production and must never be modified; every further schema change requires a new migration (004 or later).
 - The next implementation milestone has not been scheduled yet.
 

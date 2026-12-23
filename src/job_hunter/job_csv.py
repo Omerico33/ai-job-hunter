@@ -49,7 +49,9 @@ from job_hunter.job_identity import (
 # the result for an unchanged file. The file can then be imported again.
 INGESTION_VERSION = 1
 
-# Part of every content hash. Increasing it marks all jobs as changed.
+# Part of every content hash. Increasing it marks all jobs as changed. Increase
+# INGESTION_VERSION as well: otherwise importing the active file again is a
+# no-op, and its jobs keep hashes of the old version.
 CONTENT_HASH_VERSION = 1
 
 MAX_FILE_BYTES = 100 * 1024 * 1024

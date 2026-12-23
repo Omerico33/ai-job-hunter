@@ -14,7 +14,7 @@ import pytest
 from job_csv_data import csv_bytes, linkedin_url, row
 from psycopg import errors
 
-from job_hunter import company_repository, csv_import_service
+from job_hunter import company_repository, csv_import_service, db, import_jobs_csv
 from job_hunter import job_repository as repo
 from job_hunter.csv_import_service import (
     CsvImportError,
@@ -481,3 +481,45 @@ def test_dataset_of_realistic_size(db_conn):
         "WHERE right(job_url, length(external_id)) = external_id "
         "AND title = 'Engineer ' || (external_id::bigint - 4000000000)"
     ).fetchone() == (16_300,)
+
+
+# --- connection loss during the commit ---------------------------------------
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_unknown_commit_outcome_is_recovered_by_repeating(
+    committed_schema, server_pid, tmp_path, monkeypatch, capsys, saved
+):
+    path = tmp_path / "synthetic.csv"
+    path.write_bytes(csv_bytes([row(1), row(2)]))
+    observer = committed_schema()
+
+    class LosesConnection(psycopg.Transaction):
+        """Loses the connection just before or just after the COMMIT."""
+
+        def __exit__(self, *exc_info):
+            if saved:
+                super().__exit__(*exc_info)
+                raise psycopg.OperationalError("synthetic loss")
+            observer.execute("SELECT pg_terminate_backend(%s, 5000)", (pid,))
+            return super().__exit__(*exc_info)
+
+    conn = committed_schema()
+    pid = server_pid(conn)
+    conn.autocommit = False  # as db.connect() returns it
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "connect", lambda: conn)
+        original = conn.transaction
+        # Only the first, outermost block is the one that commits.
+        blocks = iter([lambda: LosesConnection(conn)])
+        patch.setattr(conn, "transaction", lambda *a, **k: next(blocks, original)(*a, **k))
+        assert import_jobs_csv.main([str(path), "--apply"]) == 1
+    assert "unknown whether the import was saved" in capsys.readouterr().err
+    assert len(repo.get_active_job_ids(observer, SOURCE)) == (2 if saved else 0)
+
+    monkeypatch.setattr(db, "connect", committed_schema)
+    assert import_jobs_csv.main([str(path), "--apply"]) == 0
+    out = capsys.readouterr().out
+    assert ("already the active dataset" in out) == saved
+    assert len(repo.get_active_job_ids(observer, SOURCE)) == 2
+    assert observer.execute("SELECT count(*) FROM csv_imports").fetchone() == (1,)

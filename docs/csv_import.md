@@ -21,8 +21,8 @@ python -m job_hunter.import_jobs_csv FILE --apply
 The output contains counts, row numbers and column names, never cell contents.
 Rows are numbered from 1 without the header and blank lines.
 
-Exit codes: 0 success, including "nothing to do"; 1 refused or failed;
-2 invalid input.
+Exit codes: 0 success, including "nothing to do"; 1 refused, failed, or unknown
+outcome (see below); 2 invalid input.
 
 ## File format
 
@@ -59,8 +59,8 @@ take these names into account.
 
 ## What an import changes
 
-- The whole import is one transaction. After any failure the previous dataset
-  is still active and unchanged.
+- The whole import is one transaction. After any failure before the commit the
+  previous dataset is still active and unchanged.
 - Jobs missing from the new file are kept but no longer active. A job that
   returns keeps its ID.
 - The list of jobs in a file is stored only while the file is active. The jobs
@@ -73,6 +73,35 @@ take these names into account.
   applications are updated without marking the job as changed.
 - `company_id` is never set by an import. It is cleared if the file names
   another employer than before.
+
+## Connection loss during the commit
+
+If the connection is lost while the import is being committed, the command
+cannot know whether PostgreSQL completed the commit, and says so. The import was
+saved either completely or not at all; it is never partial. To recover:
+
+1. Run the same command with the same file **without** `--apply`.
+2. If it reports that the file is already the active dataset, the import was
+   saved and nothing needs to be done.
+3. Otherwise run it again with `--apply`.
+
+Running it with `--apply` right away is safe too: an import that was saved is
+recognized and changes nothing. Only if another file has been imported for the
+source in the meantime would this make the older file active again.
+
+For every other database error the command reports that nothing was written.
+
+## Changing the ingestion rules (developers)
+
+`job_csv.INGESTION_VERSION` must be increased with every change to parsing,
+identity, or duplicate rules **and with every change of
+`CONTENT_HASH_VERSION`**. A file is recognized as already active by its SHA-256
+and `INGESTION_VERSION` only. If just `CONTENT_HASH_VERSION` were increased,
+importing the active file again would do nothing, and its jobs would keep hashes
+of the old version until a different file is imported.
+
+After increasing both, import the active file again with `--apply`. All of its
+jobs are then reported as "Changed content". No migration is needed.
 
 ## Unusually small files
 

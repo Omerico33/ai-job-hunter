@@ -61,6 +61,17 @@ class ExistingJob:
 
 
 @dataclass(frozen=True)
+class ScreeningJob:
+    """What the deterministic pre-screening needs to know about a job."""
+
+    job_id: int
+    title: str | None
+    company_name: str | None = None
+    conflicting_company_names: list[str] | None = None
+    company_id: int | None = None
+
+
+@dataclass(frozen=True)
 class CsvDataset:
     """The identifying part of a row of ``csv_datasets``."""
 
@@ -310,6 +321,20 @@ def get_active_job_ids(conn: psycopg.Connection, source: str) -> set[int]:
     """Return the jobs currently offered by a CSV source."""
     active = get_active_dataset(conn, source)
     return set() if active is None else get_dataset_job_ids(conn, active.dataset_id)
+
+
+def get_active_screening_jobs(conn: psycopg.Connection, source: str) -> list[ScreeningJob]:
+    """Return the jobs of the active dataset of ``source`` by ID, with one query."""
+    with conn.cursor(row_factory=class_row(ScreeningJob)) as cursor:
+        return cursor.execute(
+            "SELECT j.job_id, j.title, j.company_name, j.conflicting_company_names, "
+            "       j.company_id "
+            "FROM active_csv_datasets AS a "
+            "JOIN csv_dataset_jobs AS m ON m.dataset_id = a.dataset_id "
+            "JOIN jobs AS j ON j.job_id = m.job_id "
+            "WHERE a.source = %s ORDER BY j.job_id",
+            (source,),
+        ).fetchall()
 
 
 def activate_dataset(

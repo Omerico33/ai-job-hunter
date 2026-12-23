@@ -232,6 +232,19 @@ ORDER BY company_id;
     return [Company(*row) for row in rows]
 
 
+def list_normalized_names(conn: psycopg.Connection) -> list[tuple[str, int]]:
+    """Return every ``(normalized name or alias, company_id)`` pair, once each.
+
+    For matching many names in memory with the semantics of
+    ``find_companies_by_normalized_name``.
+    """
+    return conn.execute(
+        "SELECT normalized_name, company_id FROM companies "
+        "UNION "
+        "SELECT normalized_alias, company_id FROM company_aliases"
+    ).fetchall()
+
+
 # --- company aliases ---------------------------------------------------------
 
 

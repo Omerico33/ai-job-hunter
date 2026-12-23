@@ -214,7 +214,9 @@ def apply_import(
         ValueError: invalid ``source``, or ``imported_at`` has no time zone.
         CsvImportError: the import was refused.
         Database errors propagate unchanged. In every case nothing is written,
-        although PostgreSQL does not take back used identity values.
+        although PostgreSQL does not take back used identity values. The one
+        exception is a connection lost during the commit: the import is then
+        either complete or absent, and importing the file again is safe.
     """
     validate_source(source)
     if imported_at is not None and imported_at.tzinfo is None:

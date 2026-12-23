@@ -11,7 +11,11 @@ The output contains counts, row numbers, and column names, never cell contents.
 Database errors are reported by type only, because their messages can contain
 connection details or row contents.
 
-Exit codes: 0 success, 1 a refused or failed import, 2 invalid input.
+If the connection is lost during the commit, the outcome is unknown and reported
+as such; see ``docs/csv_import.md`` for the recovery.
+
+Exit codes: 0 success, 1 a refused or failed import (or an unknown outcome),
+2 invalid input.
 """
 
 from __future__ import annotations
@@ -165,10 +169,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     print("Mode: apply" if args.apply else "Mode: dry run")
     print(format_dataset(dataset, args.max_listed))
+    summary = None
     try:
         with db.connect() as conn:
             if args.apply:
-                summary = csv_import_service.apply_import(conn, dataset, args.source)
+                # This block commits, not apply_import: an error with a summary
+                # is an error of the commit.
+                with conn.transaction():
+                    summary = csv_import_service.apply_import(conn, dataset, args.source)
             else:
                 summary = csv_import_service.plan_import(conn, dataset, args.source)
     except db.DatabaseConfigurationError as exc:
@@ -178,8 +186,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     except psycopg.errors.UndefinedTable:
         return _fail("the database is not migrated; nothing was written.", EXIT_FAILED)
     except psycopg.Error as exc:
-        return _fail(f"database error ({type(exc).__name__}); the import did not complete.",
-                     EXIT_FAILED)
+        error = f"database error ({type(exc).__name__})"
+        if args.apply and summary is not None and not summary.already_active:
+            return _fail(
+                f"{error} during the commit; it is unknown whether the import was saved. "
+                "It was saved either completely or not at all. Run the same command "
+                "without --apply to check; repeating it with --apply is safe.",
+                EXIT_FAILED,
+            )
+        return _fail(f"{error}; nothing was written.", EXIT_FAILED)
 
     print(format_summary(summary))  # after the commit
     if not args.apply:
